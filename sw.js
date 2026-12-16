@@ -1,5 +1,5 @@
 /* Поток — офлайн-кэш. Стратегия network-first: свежие файлы в сети, запасные — из кэша. */
-const CACHE = 'potok-shell-v2';
+const CACHE = 'potok-shell-v3';
 const ASSETS = [
   './',
   './index.html',

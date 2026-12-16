@@ -352,9 +352,13 @@ button:focus:not(:focus-visible) { outline: none; }
   margin: 0 -2px;
   padding: 0 2px 2px;
   touch-action: pan-y;
+  overscroll-behavior-x: contain;
   -webkit-user-select: none;
   user-select: none;
 }
+/* Горизонтальный жест всегда забирает JS-свайп, даже если касание началось на кнопке. */
+.pages-viewport,
+.pages-viewport * { touch-action: pan-y; }
 .pages-track {
   display: flex;
   align-items: flex-start;
@@ -1540,6 +1544,14 @@ input[type="date"]::-webkit-calendar-picker-indicator { opacity: .55; cursor: po
 .theme-control .seg-opt { padding: 0 4px; gap: 5px; }
 .currency-control { max-width: 190px; }
 .currency-control .seg-opt { font-size: 14px; }
+.currency-control.is-busy { opacity: .6; pointer-events: none; }
+.currency-rate {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 
 .shape-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
 .shape-opt {

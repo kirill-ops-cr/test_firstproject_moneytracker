@@ -120,6 +120,198 @@
     RUB: { code: 'RUB', symbol: '₽', prefix: false, label: 'Российский рубль' }
   };
 
+  /* ---------- Курсы валют (open.er-api.com, без ключа и регистрации) ---------- */
+  const RATES_KEY = 'potok.finance.rates.v1';
+  const RATES_URLS = [
+    'https://open.er-api.com/v6/latest/BYN',
+    'https://api.exchangerate-api.com/v4/latest/BYN'
+  ];
+  const nfRate = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const nfRate4 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 4 });
+  let ratesCache = readRatesCache();
+  let ratesError = false;
+
+  function readRatesCache() {
+    try {
+      const raw = localStorage.getItem(RATES_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || !data.rates || typeof data.rates !== 'object') return null;
+      const rates = { BYN: 1 };
+      for (const code of Object.keys(CURRENCIES)) {
+        if (code === 'BYN') continue;
+        const v = Number(data.rates[code]);
+        if (!(v > 0) || !Number.isFinite(v)) return null;
+        rates[code] = v;
+      }
+      return {
+        base: 'BYN',
+        rates,
+        updatedAt: Number(data.updatedAt) || 0,
+        rateDate: Number(data.rateDate) || Number(data.updatedAt) || 0
+      };
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function normalizeRatesPayload(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    if (payload.result && payload.result !== 'success') return null;
+    const src = payload.rates || payload.conversion_rates;
+    if (!src || typeof src !== 'object') return null;
+    const rates = { BYN: 1 };
+    for (const code of Object.keys(CURRENCIES)) {
+      if (code === 'BYN') continue;
+      const v = Number(src[code]);
+      if (!(v > 0) || !Number.isFinite(v)) return null;
+      rates[code] = v;
+    }
+    const now = Date.now();
+    const apiDate = Number(payload.time_last_update_unix) * 1000
+      || Number(payload.time_last_updated) * 1000
+      || Date.parse(payload.time_last_update_utc || payload.date || '');
+    const rateDate = Number.isFinite(apiDate) && apiDate > 0 ? apiDate : now;
+    return { base: 'BYN', rates, updatedAt: now, rateDate };
+  }
+
+  function saveRatesCache(data) {
+    ratesCache = data;
+    ratesError = false;
+    try { localStorage.setItem(RATES_KEY, JSON.stringify(data)); } catch (err) { /* ignore */ }
+  }
+
+  async function fetchExchangeRates() {
+    let lastError = null;
+    for (const url of RATES_URLS) {
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 9000) : null;
+      try {
+        const res = await fetch(url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = normalizeRatesPayload(await res.json());
+        if (!data) throw new Error('Некорректный ответ сервиса курсов');
+        saveRatesCache(data);
+        return data;
+      } catch (err) {
+        lastError = err;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    ratesError = true;
+    throw lastError || new Error('Курс недоступен');
+  }
+
+  function convertRate(fromCode, toCode, data = ratesCache) {
+    if (fromCode === toCode) return 1;
+    if (!data || !data.rates) return null;
+    const fromRate = Number(data.rates[fromCode]);
+    const toRate = Number(data.rates[toCode]);
+    if (!(fromRate > 0) || !(toRate > 0)) return null;
+    return toRate / fromRate;
+  }
+
+  function currencyRateText(loading = false) {
+    if (loading) return 'Загружаю актуальный курс…';
+    if (!ratesCache) {
+      return ratesError
+        ? 'Не удалось загрузить курс — проверьте интернет'
+        : 'Курс загрузится из интернета при смене валюты';
+    }
+    const r = ratesCache.rates;
+    const usdInByn = r.BYN / r.USD;
+    const rub100InByn = (100 * r.BYN) / r.RUB;
+    const date = ratesCache.rateDate ? new Date(ratesCache.rateDate).toLocaleDateString('ru-RU') : '';
+    return `1 USD = ${nfRate.format(usdInByn)} Br · 100 RUB = ${nfRate.format(rub100InByn)} Br${date ? ` · курс на ${date}` : ''}`;
+  }
+
+  function convertAllAmounts(factor) {
+    if (!(factor > 0) || Math.abs(factor - 1) < 1e-9) return;
+    for (const t of state.transactions) {
+      t.amount = Math.max(0.01, round2(t.amount * factor));
+    }
+    for (const g of state.goals) {
+      g.target = Math.max(1, Math.round(g.target * factor));
+      for (const d of g.deposits || []) {
+        d.amount = Math.max(0.01, round2(d.amount * factor));
+      }
+    }
+  }
+
+  async function switchCurrency(code) {
+    if (!CURRENCIES[code] || state.settings.currency === code) return;
+    if (UI.currencyBusy) return;
+    const from = state.settings.currency;
+    const root = $('#sheetContent');
+    const btn = $(`[data-action="set-currency"][data-currency="${code}"]`, root);
+    const ctrl = $('.currency-control', root);
+    const line = $('#currencyRate', root);
+    UI.currencyBusy = code;
+    if (ctrl) {
+      ctrl.classList.add('is-busy');
+      ctrl.setAttribute('aria-busy', 'true');
+    }
+    if (btn) btn.classList.add('is-loading');
+    if (line && UI.sheet.kind === 'settings') line.textContent = currencyRateText(true);
+
+    let data = null;
+    let stale = false;
+    try {
+      data = await fetchExchangeRates();
+    } catch (err) {
+      data = ratesCache;
+      stale = Boolean(data);
+    }
+    UI.currencyBusy = null;
+    if (!data) {
+      if (UI.sheet.kind === 'settings') {
+        renderSheetContent({ preserveScroll: true, focusSelector: `[data-action="set-currency"][data-currency="${from}"]` });
+      }
+      showToast('Не удалось получить курс валют — проверьте интернет', { duration: 4200 });
+      return;
+    }
+
+    const factor = convertRate(from, code, data);
+    if (!(factor > 0)) {
+      if (UI.sheet.kind === 'settings') {
+        renderSheetContent({ preserveScroll: true, focusSelector: `[data-action="set-currency"][data-currency="${from}"]` });
+      }
+      showToast('Не удалось пересчитать суммы — попробуйте ещё раз', { duration: 3800 });
+      return;
+    }
+
+    convertAllAmounts(factor);
+    state.settings.currency = code;
+    persist();
+    renderAll({ animate: false, instantTrack: true });
+    if (UI.sheet.kind === 'settings') {
+      renderSheetContent({ preserveScroll: true, focusSelector: `[data-action="set-currency"][data-currency="${code}"]` });
+    }
+    const prefix = stale ? 'Нет связи — пересчитано по сохранённому курсу: ' : 'Суммы пересчитаны по курсу: ';
+    showToast(`${prefix}1 ${from} = ${nfRate4.format(factor)} ${code}`, { duration: 4600 });
+  }
+
+  async function ensureRatesLoaded() {
+    if (UI.ratesLoading || UI.currencyBusy) return;
+    const fresh = ratesCache && Date.now() - ratesCache.updatedAt < 12 * 60 * 60 * 1000;
+    if (fresh) return;
+    UI.ratesLoading = true;
+    const line = $('#currencyRate');
+    if (line && UI.sheet.kind === 'settings') line.textContent = currencyRateText(true);
+    try {
+      await fetchExchangeRates();
+    } catch (err) {
+      /* Покажем сохранённый курс или сообщение об ошибке в строке курса. */
+    } finally {
+      UI.ratesLoading = false;
+      if (UI.sheet.kind === 'settings' && !UI.currencyBusy) {
+        const again = $('#currencyRate');
+        if (again) again.textContent = currencyRateText();
+      }
+    }
+  }
+
   /* ---------- Даты и форматирование ---------- */
   const MONTHS_NOM = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
   const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
@@ -466,6 +658,8 @@
     sourceDraft: null,
     settingsAddingSource: false,
     suppressClickUntil: 0,
+    currencyBusy: null,
+    ratesLoading: false,
     sheet: { kind: null, payload: null, opener: null, closeTimer: null, trigger: null },
     confirm: { resolve: null, opener: null, hideTimer: null },
     toast: { timer: null, action: null }
@@ -1630,6 +1824,7 @@
   function openSettings() {
     UI.sourceDraft = null;
     openSheet('settings', {});
+    ensureRatesLoaded();
   }
 
   function settingsNewSourceHTML() {
@@ -1716,8 +1911,9 @@
         <h3 class="set-title">Валюта</h3>
         <div class="set-card">
           <div class="set-row set-row--col">
-            <div><span class="set-label">Обозначение <span class="set-hint">${currency.code}</span></span><span class="set-sub">${currency.label} · меняется только значок, суммы не пересчитываются</span></div>
+            <div><span class="set-label">Валюта <span class="set-hint">${currency.code}</span></span><span class="set-sub">При смене суммы пересчитываются по реальному курсу из интернета</span></div>
             <div class="seg-control seg-control--mini currency-control" role="group" aria-label="Валюта">${currenciesHTML}</div>
+            <p class="currency-rate" id="currencyRate" aria-live="polite">${esc(currencyRateText())}</p>
           </div>
         </div>
       </section>
@@ -1807,6 +2003,11 @@
     const keepSettings = { ...state.settings };
     state = seedState();
     state.settings = keepSettings;
+    if (state.settings.currency !== 'BYN') {
+      const factor = convertRate('BYN', state.settings.currency, ratesCache);
+      if (factor > 0) convertAllAmounts(factor);
+      else state.settings.currency = 'BYN';
+    }
     applyPaletteToSources(keepSettings.palette);
     state.ui = defaultUi();
     resetTransientUI();
@@ -2411,10 +2612,7 @@
       case 'set-currency': {
         const code = ds.currency;
         if (!CURRENCIES[code] || state.settings.currency === code) break;
-        state.settings.currency = code;
-        persist();
-        renderAll({ animate: false, instantTrack: true });
-        renderSheetContent({ preserveScroll: true, focusSelector: `[data-action="set-currency"][data-currency="${code}"]` });
+        switchCurrency(code);
         break;
       }
       case 'add-source-open': {
@@ -2528,70 +2726,79 @@
     const vp = $('#pagesViewport');
     if (!vp) return;
     const swipe = {
-      id: null, active: false, dragging: false, captured: false,
+      active: false, dragging: false, locked: null,
       startX: 0, startY: 0, lastX: 0, lastT: 0, startT: 0, vx: 0, width: 0, idx: 1
     };
+    let activePointer = null;
+    let capturedPointer = null;
 
-    vp.addEventListener('pointerdown', (e) => {
-      if (!e.isPrimary) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (UI.sheet.kind) return;
-      swipe.id = e.pointerId;
+    const reset = () => {
+      swipe.active = false;
+      swipe.dragging = false;
+      swipe.locked = null;
+      vp.classList.remove('is-dragging');
+    };
+
+    const canStart = (target) => {
+      if (UI.sheet.kind || UI.confirm.resolve) return false;
+      if (target && typeof target.closest === 'function' && target.closest('input, textarea, select')) return false;
+      return true;
+    };
+
+    const begin = (x, y) => {
       swipe.active = true;
       swipe.dragging = false;
-      swipe.captured = false;
-      swipe.startX = swipe.lastX = e.clientX;
-      swipe.startY = e.clientY;
+      swipe.locked = null;
+      swipe.startX = swipe.lastX = x;
+      swipe.startY = y;
       swipe.lastT = swipe.startT = performance.now();
       swipe.vx = 0;
       swipe.width = vp.clientWidth || 360;
       swipe.idx = Math.max(0, BALANCE_TABS.indexOf(state.ui.balanceTab));
-    });
+    };
 
-    vp.addEventListener('pointermove', (e) => {
-      if (!swipe.active || e.pointerId !== swipe.id) return;
-      const dx = e.clientX - swipe.startX;
-      const dy = e.clientY - swipe.startY;
+    const move = (x, y) => {
+      if (!swipe.active) return false;
+      const dx = x - swipe.startX;
+      const dy = y - swipe.startY;
       const now = performance.now();
-      if (!swipe.dragging) {
-        if (Math.abs(dx) < 7 && Math.abs(dy) < 7) return;
-        if (Math.abs(dy) > Math.abs(dx) * 1.1 && Math.abs(dy) > 8) {
-          swipe.active = false;
-          swipe.id = null;
-          return;
+      if (!swipe.locked) {
+        const ax = Math.abs(dx);
+        const ay = Math.abs(dy);
+        if (ax < 7 && ay < 7) return false;
+        if (ay > ax * 1.1 && ay > 8) {
+          reset(); // вертикальный жест — отдаём браузеру обычный скролл
+          return false;
         }
-        if (Math.abs(dx) <= Math.abs(dy)) return;
+        if (ax <= ay) return false;
+        swipe.locked = 'x';
         swipe.dragging = true;
-        swipe.captured = true;
         vp.classList.add('is-dragging');
-        try { vp.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
       }
+      if (swipe.locked !== 'x') return false;
       const dt = now - swipe.lastT;
-      if (dt > 0) swipe.vx = (e.clientX - swipe.lastX) / dt;
-      swipe.lastX = e.clientX;
+      if (dt > 0) swipe.vx = (x - swipe.lastX) / dt;
+      swipe.lastX = x;
       swipe.lastT = now;
       let offset = dx;
       if (swipe.idx === 0 && dx > 0) offset = dx * 0.28;
       if (swipe.idx === BALANCE_TABS.length - 1 && dx < 0) offset = dx * 0.28;
       setTrackPosition(state.ui.balanceTab, offset, false);
-    });
+      return true;
+    };
 
-    const finish = (e, cancelled) => {
-      if (!swipe.active || e.pointerId !== swipe.id) return;
-      const dragging = swipe.dragging;
-      const dx = (typeof e.clientX === 'number' ? e.clientX : swipe.lastX) - swipe.startX;
+    const finish = (x, cancelled = false) => {
+      if (!swipe.active) return false;
+      const wasDragging = swipe.dragging && swipe.locked === 'x';
+      const dx = (typeof x === 'number' ? x : swipe.lastX) - swipe.startX;
       const now = performance.now();
-      const vx = now - swipe.lastT < 120 ? swipe.vx : 0;
+      const vx = now - swipe.lastT < 140 ? swipe.vx : 0;
       const idx = swipe.idx;
       const width = swipe.width;
-      swipe.active = false;
-      swipe.dragging = false;
-      swipe.id = null;
-      swipe.captured = false;
-      vp.classList.remove('is-dragging');
-      try { vp.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-      if (!dragging) return;
-      UI.suppressClickUntil = performance.now() + 220;
+      const tab = state.ui.balanceTab;
+      reset();
+      if (!wasDragging) return false;
+      UI.suppressClickUntil = performance.now() + 260;
       const threshold = Math.min(72, width * 0.18);
       let dir = 0;
       if (!cancelled) {
@@ -2600,13 +2807,72 @@
       }
       const nextIdx = clamp(idx + dir, 0, BALANCE_TABS.length - 1);
       if (nextIdx !== idx) setBalanceTab(BALANCE_TABS[nextIdx]);
-      else setTrackPosition(state.ui.balanceTab, 0, true);
+      else setTrackPosition(tab, 0, true);
+      return true;
     };
 
-    vp.addEventListener('pointerup', (e) => finish(e, false));
-    vp.addEventListener('pointercancel', (e) => finish(e, true));
+    // Палец: Touch Events надёжнее pointer capture на мобильных браузерах.
+    // preventDefault на горизонтальном touchmove отключает скролл и жест «назад».
+    vp.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) { reset(); return; }
+      if (!canStart(e.target)) return;
+      const t = e.touches[0];
+      begin(t.clientX, t.clientY);
+    }, { passive: true });
+
+    vp.addEventListener('touchmove', (e) => {
+      if (!swipe.active) return;
+      if (e.touches.length !== 1) { reset(); return; }
+      const t = e.touches[0];
+      if (move(t.clientX, t.clientY) && e.cancelable) e.preventDefault();
+    }, { passive: false });
+
+    vp.addEventListener('touchend', (e) => {
+      if (!swipe.active) return;
+      const t = e.changedTouches && e.changedTouches[0];
+      finish(t ? t.clientX : swipe.lastX, false);
+    }, { passive: true });
+
+    vp.addEventListener('touchcancel', () => {
+      finish(swipe.lastX, true);
+    }, { passive: true });
+
+    // Мышь и перо: перетаскивание pointer-событиями.
+    vp.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') return;
+      if (!e.isPrimary) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (!canStart(e.target)) return;
+      activePointer = e.pointerId;
+      begin(e.clientX, e.clientY);
+    });
+
+    vp.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== activePointer || !swipe.active) return;
+      if (move(e.clientX, e.clientY) && swipe.dragging && capturedPointer !== e.pointerId) {
+        try { vp.setPointerCapture(e.pointerId); capturedPointer = e.pointerId; } catch (err) { /* ignore */ }
+      }
+    });
+
+    const endPointer = (e, cancelled) => {
+      if (e.pointerId !== activePointer) return;
+      activePointer = null;
+      const captured = capturedPointer;
+      capturedPointer = null;
+      finish(e.clientX, cancelled);
+      if (captured !== null) {
+        try { vp.releasePointerCapture(captured); } catch (err) { /* ignore */ }
+      }
+    };
+
+    vp.addEventListener('pointerup', (e) => endPointer(e, false));
+    vp.addEventListener('pointercancel', (e) => endPointer(e, true));
     vp.addEventListener('lostpointercapture', (e) => {
-      if (swipe.active && e.pointerId === swipe.id) finish(e, true);
+      if (e.pointerId === activePointer) {
+        activePointer = null;
+        capturedPointer = null;
+        finish(swipe.lastX, true);
+      }
     });
   }
 
