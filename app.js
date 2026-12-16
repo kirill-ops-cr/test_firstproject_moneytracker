@@ -1057,6 +1057,12 @@
   function openSheet(kind, payload = {}) {
     clearTimeout(UI.sheet.closeTimer);
     const bd = $('#sheetBackdrop');
+    const sheet = $('#sheet');
+    if (sheet) {
+      sheet.classList.remove('is-dragging');
+      sheet.style.transform = '';
+      sheet.style.transition = '';
+    }
     if (!UI.sheet.kind) {
       UI.sheet.opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
@@ -1086,6 +1092,12 @@
     UI.sheet.closeTimer = setTimeout(() => {
       if (!UI.sheet.kind) {
         bd.hidden = true;
+        const sheet = $('#sheet');
+        if (sheet) {
+          sheet.classList.remove('is-dragging');
+          sheet.style.transform = '';
+          sheet.style.transition = '';
+        }
         $('#sheetContent').innerHTML = '';
       }
     }, 360);
@@ -2721,6 +2733,142 @@
     }
   }
 
+  /* ---------- Свайп вниз для закрытия нижнего листа ---------- */
+  function bindSheetDrag() {
+    const sheet = $('#sheet');
+    const grabber = sheet ? $('.sheet-grabber', sheet) : null;
+    const bd = $('#sheetBackdrop');
+    if (!sheet || !grabber || !bd) return;
+    const drag = { active: false, dragging: false, startX: 0, startY: 0, lastY: 0, lastT: 0, vy: 0, height: 0 };
+    let activePointer = null;
+    let capturedPointer = null;
+
+    const reset = () => {
+      drag.active = false;
+      drag.dragging = false;
+      sheet.classList.remove('is-dragging');
+    };
+
+    const canStart = () => Boolean(UI.sheet.kind) && !UI.confirm.resolve && bd.classList.contains('is-open');
+
+    const begin = (x, y) => {
+      if (!canStart()) return false;
+      drag.active = true;
+      drag.dragging = false;
+      drag.startX = x;
+      drag.startY = drag.lastY = y;
+      drag.lastT = performance.now();
+      drag.vy = 0;
+      drag.height = sheet.offsetHeight || window.innerHeight || 600;
+      return true;
+    };
+
+    const move = (x, y) => {
+      if (!drag.active) return false;
+      const dx = x - drag.startX;
+      const dy = y - drag.startY;
+      if (!drag.dragging) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return false;
+        if (dy <= 0 || Math.abs(dx) > Math.abs(dy) * 1.1) {
+          reset();
+          return false;
+        }
+        drag.dragging = true;
+        sheet.classList.add('is-dragging');
+      }
+      const now = performance.now();
+      const dt = now - drag.lastT;
+      if (dt > 0) drag.vy = (y - drag.lastY) / dt;
+      drag.lastY = y;
+      drag.lastT = now;
+      sheet.style.transform = `translateY(${Math.max(0, dy)}px)`;
+      return true;
+    };
+
+    const finish = (cancelled = false, endY) => {
+      if (!drag.active) return false;
+      if (typeof endY === 'number') drag.lastY = endY;
+      const wasDragging = drag.dragging;
+      const dy = Math.max(0, drag.lastY - drag.startY);
+      const vy = performance.now() - drag.lastT < 120 ? drag.vy : 0;
+      const height = drag.height || sheet.offsetHeight || 600;
+      reset();
+      if (!wasDragging) return false;
+      const threshold = Math.min(132, height * 0.26);
+      if (!cancelled && (dy >= threshold || (vy > 0.55 && dy > 48))) {
+        sheet.style.transform = `translateY(${dy}px)`;
+        void sheet.offsetHeight;
+        sheet.style.transform = 'translateY(104%)';
+        closeSheet();
+      } else {
+        sheet.style.transform = 'translateY(0)';
+        setTimeout(() => {
+          if (!drag.active) sheet.style.transform = '';
+        }, 440);
+      }
+      return true;
+    };
+
+    grabber.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      begin(t.clientX, t.clientY);
+    }, { passive: true });
+
+    grabber.addEventListener('touchmove', (e) => {
+      if (!drag.active) return;
+      if (e.touches.length !== 1) { reset(); return; }
+      const t = e.touches[0];
+      if (move(t.clientX, t.clientY) && e.cancelable) e.preventDefault();
+    }, { passive: false });
+
+    grabber.addEventListener('touchend', (e) => {
+      if (!drag.active) return;
+      const t = e.changedTouches && e.changedTouches[0];
+      if (t) drag.lastY = t.clientY;
+      finish(false);
+    }, { passive: true });
+
+    grabber.addEventListener('touchcancel', () => finish(true), { passive: true });
+
+    // Мышь и перо — для проверки на компьютере.
+    grabber.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') return;
+      if (!e.isPrimary) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (!begin(e.clientX, e.clientY)) return;
+      activePointer = e.pointerId;
+    });
+
+    grabber.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== activePointer || !drag.active) return;
+      if (move(e.clientX, e.clientY) && drag.dragging && capturedPointer !== e.pointerId) {
+        try { grabber.setPointerCapture(e.pointerId); capturedPointer = e.pointerId; } catch (err) { /* ignore */ }
+      }
+    });
+
+    const endPointer = (e, cancelled) => {
+      if (e.pointerId !== activePointer) return;
+      activePointer = null;
+      const captured = capturedPointer;
+      capturedPointer = null;
+      finish(cancelled, e.clientY);
+      if (captured !== null) {
+        try { grabber.releasePointerCapture(captured); } catch (err) { /* ignore */ }
+      }
+    };
+
+    grabber.addEventListener('pointerup', (e) => endPointer(e, false));
+    grabber.addEventListener('pointercancel', (e) => endPointer(e, true));
+    grabber.addEventListener('lostpointercapture', (e) => {
+      if (e.pointerId === activePointer) {
+        activePointer = null;
+        capturedPointer = null;
+        finish(true);
+      }
+    });
+  }
+
   /* ---------- Свайпы между вкладками ---------- */
   function bindSwipe() {
     const vp = $('#pagesViewport');
@@ -3166,6 +3314,7 @@
     if (sBd) sBd.addEventListener('click', (e) => { if (e.target === sBd) closeSheet(); });
 
     bindSheetEvents();
+    bindSheetDrag();
     bindSwipe();
     bindGlobalEvents();
   }

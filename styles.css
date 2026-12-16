@@ -1170,12 +1170,25 @@ button.cal-day:active:not(:disabled) { transform: scale(.95); }
   outline: none;
 }
 .sheet-backdrop.is-open .sheet { transform: translateY(0); }
+.sheet.is-dragging { transition: none; }
 .sheet-grabber {
-  width: 40px; height: 4px; flex: none;
-  margin: 9px auto 3px;
+  position: relative;
+  width: 96px; height: 24px; flex: none;
+  margin: 0 auto -2px;
+  background: transparent;
+  touch-action: none;
+  cursor: grab;
+}
+.sheet-grabber::before {
+  content: "";
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 40px; height: 4px;
+  transform: translate(-50%, -50%);
   border-radius: 99px;
   background: var(--line-strong);
 }
+.sheet-grabber:active { cursor: grabbing; }
 .sheet-close {
   position: absolute; top: 15px; right: 16px; z-index: 4;
   display: grid; place-items: center;
