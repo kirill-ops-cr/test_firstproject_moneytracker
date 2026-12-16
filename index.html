@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Поток — финансы под контролем</title>
+  <meta name="description" content="Минималистичный трекер доходов, расходов и накоплений. Работает офлайн, данные остаются на устройстве.">
+  <meta name="theme-color" content="#F3F0E8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Поток">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/golos-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/golos-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <!-- ЭКРАН 1: БАЛАНС -->
+    <section class="screen is-active" id="screen-balance" data-screen="balance" aria-label="Баланс">
+      <h1 class="sr-only">Баланс</h1>
+      <header class="topbar">
+        <button class="brand" type="button" data-action="brand" aria-label="Поток — на главную">
+          <span class="brand-word">поток<i>.</i></span>
+        </button>
+        <button class="icon-btn js-settings" type="button" data-action="open-settings" aria-label="Настройки">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M4 12h4M12 12h8"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/><circle cx="10" cy="12" r="2"/></svg>
+        </button>
+      </header>
+
+      <section class="hero" aria-label="Текущий баланс">
+        <div class="hero-top">
+          <span class="hero-caption">Текущий баланс</span>
+          <div class="month-switch" role="group" aria-label="Месяц">
+            <button class="month-btn" id="prevMonth" type="button" aria-label="Предыдущий месяц">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg>
+            </button>
+            <button class="month-label" id="monthLabel" type="button" aria-label="Текущий месяц">—</button>
+            <button class="month-btn" id="nextMonth" type="button" aria-label="Следующий месяц">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="balance-amount" id="balanceAmount">0&nbsp;Br</div>
+        <div class="hero-foot">
+          <span class="delta-pill is-neutral" id="monthDelta">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+            <span>0&nbsp;Br</span>
+          </span>
+          <span class="hero-note" id="monthNote">за месяц</span>
+        </div>
+      </section>
+
+      <div class="seg-tabs" id="balanceTabs" role="tablist" aria-label="Разделы баланса">
+        <span class="seg-indicator" id="segIndicator" aria-hidden="true"></span>
+        <button class="seg-tab" type="button" role="tab" id="tab-income" data-tab="income" aria-controls="page-income" aria-selected="false" tabindex="-1">Доходы</button>
+        <button class="seg-tab" type="button" role="tab" id="tab-general" data-tab="general" aria-controls="page-general" aria-selected="false" tabindex="-1">Общее</button>
+        <button class="seg-tab" type="button" role="tab" id="tab-expense" data-tab="expense" aria-controls="page-expense" aria-selected="false" tabindex="-1">Расходы</button>
+      </div>
+
+      <div class="pages-viewport" id="pagesViewport">
+        <div class="pages-track" id="pagesTrack">
+          <section class="page" id="page-income" data-page="income" role="tabpanel" aria-labelledby="tab-income" tabindex="-1"></section>
+          <section class="page" id="page-general" data-page="general" role="tabpanel" aria-labelledby="tab-general" tabindex="-1"></section>
+          <section class="page" id="page-expense" data-page="expense" role="tabpanel" aria-labelledby="tab-expense" tabindex="-1"></section>
+        </div>
+      </div>
+    </section>
+
+    <!-- ЭКРАН 2: НАКОПЛЕНИЯ -->
+    <section class="screen" id="screen-savings" data-screen="savings" aria-label="Накопления" hidden>
+      <h1 class="sr-only">Накопления</h1>
+      <header class="topbar">
+        <button class="brand" type="button" data-action="brand" aria-label="Поток — на главную">
+          <span class="brand-word">поток<i>.</i></span>
+        </button>
+        <button class="icon-btn js-settings" type="button" data-action="open-settings" aria-label="Настройки">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M4 12h4M12 12h8"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/><circle cx="10" cy="12" r="2"/></svg>
+        </button>
+      </header>
+      <div id="savingsContent"></div>
+    </section>
+
+    <!-- ПЛАВАЮЩАЯ КНОПКА ДОБАВЛЕНИЯ -->
+    <button class="fab" id="fab" type="button" aria-label="Добавить операцию">
+      <span class="fab-symbol" aria-hidden="true">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </span>
+      <span class="fab-text">Операция</span>
+    </button>
+
+    <!-- НИЖНЯЯ НАВИГАЦИЯ -->
+    <nav class="bottom-nav" id="bottomNav" aria-label="Основная навигация">
+      <span class="nav-thumb" id="navThumb" aria-hidden="true"></span>
+      <button class="nav-item is-active" type="button" data-screen="balance" aria-current="page">
+        <svg class="ic nav-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="4"/><path d="M3 10h18M16 14.5h1.5"/></svg>
+        <span>Баланс</span>
+      </button>
+      <button class="nav-item" type="button" data-screen="savings">
+        <svg class="ic nav-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11.5C5 8.5 8 6 12.5 6c4 0 6.5 2.2 6.5 5.2 0 1.4-.5 2.7-1.5 3.6v2.7c0 .8-.7 1.5-1.5 1.5H14v-1.6h-2.5V19H11c-.8 0-1.5-.7-1.5-1.5v-1.8c-.9-.4-1.8-1-2.4-1.8H5.8c-.6 0-1-.5-.9-1.1l.1-1.3z"/><circle cx="15.8" cy="10.4" r=".8" fill="currentColor" stroke="none"/></svg>
+        <span>Накопления</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ТОСТ -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden>
+    <span id="toastText"></span>
+    <button class="toast-action" id="toastAction" type="button" hidden></button>
+  </div>
+
+  <!-- НИЖНИЙ ЛИСТ -->
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden>
+    <section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" tabindex="-1">
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <button class="sheet-close" id="sheetClose" type="button" aria-label="Закрыть">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+      <div class="sheet-scroll" id="sheetScroll">
+        <div id="sheetContent"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ПОДТВЕРЖДЕНИЕ -->
+  <div class="confirm-backdrop" id="confirmBackdrop" hidden>
+    <div class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+      <div class="confirm-icon" id="confirmIcon" aria-hidden="true"></div>
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmText"></p>
+      <div class="confirm-actions">
+        <button class="btn btn-soft" id="confirmCancel" type="button">Отмена</button>
+        <button class="btn btn-danger" id="confirmOk" type="button">Удалить</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
